@@ -1,36 +1,116 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
-## Getting Started
+# Project Transection Check in Employee
 
-First, run the development server:
+Project for check employee check in and not check in at business List Data.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Tech Stack
+
+**Next.js:** Version 16.2.10
+
+**React:** Version 19.2.4
+
+**React-Dom:** Version 19.2.4
+
+
+## API
+
+
+## 🔗 Links
+https://github.com/PaeFaceDev/CleanArchetitureAPI.git
+
+fast API Save Data on Cache.
+
 ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+public async Task<List<Employee>> GetEmployeesByDateRangeAsync(DateTime startDate, DateTime endDate)
+        {
+            _logger.LogInformation("GetEmployeesByDateRangeAsync called - StartDate: {StartDate}, EndDate: {EndDate}", startDate, endDate);
+            
+            // Try to get from cache - cache by individual days
+            var allEmployees = new List<Employee>();
+            var currentDate = startDate;
+            
+            while (currentDate <= endDate)
+            {
+                var dayCacheKey = $"employees_day_{currentDate:yyyyMMdd}";
+                
+                _logger.LogInformation("Checking cache for day: {Date}, Key: {CacheKey}", currentDate.ToString("yyyy-MM-dd"), dayCacheKey);
+                
+                if (_cache.TryGetValue(dayCacheKey, out List<Employee>? dayEmployees))
+                {
+                    if (dayEmployees != null)
+                    {
+                        _logger.LogInformation("Cache HIT for day: {Date}, Count: {Count}", currentDate.ToString("yyyy-MM-dd"), dayEmployees.Count);
+                        allEmployees.AddRange(dayEmployees);
+                    }
+                }
+                else
+                {
+                    // If not in cache, query for this specific day
+                    var dateStr = currentDate.ToString("yyyy-MM-dd");
+                    
+                    var connection = _faceScanDbContext.Database.GetDbConnection();
+                    await connection.OpenAsync();
+                    
+                    try
+                    {
+                        using var command = connection.CreateCommand();
+                        command.CommandText = @"
+                            SELECT 
+                                t.EMPLOYEEID,
+                                t.ACCESSDATE,
+                                t.ACCESSTIME,
+                                t.PERSONGROUP,
+                                t.HTCPERSONID,
+                                t.FACTORY,
+                                t.PERSONNAME,
+                                t.TITLE,
+                                t.SHIFT
+                            FROM public.tbscantime as t
+                            WHERE t.ACCESSDATE >= @date
+                                AND t.ACCESSTIME >= '00:00:00'
+                                AND t.ACCESSTIME <= '23:59:59'
+                                AND t.EMPLOYEEID not like 'V%'
+                            ORDER BY t.ACCESSTIME desc";
+                        
+                        var dateParam = command.CreateParameter();
+                        dateParam.ParameterName = "@date";
+                        dateParam.Value = dateStr;
+                        command.Parameters.Add(dateParam);
+                        
+                        using var reader = await command.ExecuteReaderAsync();
+                        dayEmployees = new List<Employee>();
+                        
+                        while (await reader.ReadAsync())
+                        {
+                            dayEmployees.Add(new Employee
+                            {
+                                Workday = reader["EMPLOYEEID"].ToString() ?? string.Empty,
+                                AccessDate = DateTime.Parse(reader["ACCESSDATE"].ToString() ?? "1900-01-01"),
+                                AccessTime = TimeSpan.Parse(reader["ACCESSTIME"].ToString() ?? "00:00:00"),
+                                Department = reader["PERSONGROUP"].ToString() ?? string.Empty,
+                                EmployeeID = reader["HTCPERSONID"].ToString() ?? string.Empty,
+                                Factory = reader["FACTORY"].ToString() ?? string.Empty,
+                                FullName = reader["PERSONNAME"].ToString() ?? string.Empty,
+                                NameTitle = reader["TITLE"].ToString() ?? string.Empty,
+                                Shift = reader["SHIFT"].ToString() ?? string.Empty
+                            });
+                        }
+                        
+                        // Cache this day's data for 1 hour
+                        _cache.Set(dayCacheKey, dayEmployees, TimeSpan.FromHours(1));
+                        _logger.LogInformation("Cached data for day: {Date}, Count: {Count}", currentDate.ToString("yyyy-MM-dd"), dayEmployees.Count);
+                        allEmployees.AddRange(dayEmployees);
+                    }
+                    finally
+                    {
+                        await connection.CloseAsync();
+                    }
+                }
+                
+                currentDate = currentDate.AddDays(1);
+            }
+            
+            _logger.LogInformation("GetEmployeesByDateRangeAsync completed - Total employees: {Count}", allEmployees.Count);
+            return allEmployees;
+        }
+```
